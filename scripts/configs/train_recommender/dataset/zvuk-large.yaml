@@ -1,0 +1,8 @@
+name: zvuk-large
+
+user_key: user_id
+item_key: track_id
+timestamp_key: timestamp
+feature_keys: []
+
+max_length: 256

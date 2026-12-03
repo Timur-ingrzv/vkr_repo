@@ -1,0 +1,12 @@
+_target_: source.recommender.lightning.SequentialRecommender
+model: ${model}
+learning_rate: 0.001
+top_k:
+  - 50
+  - 100
+  - 500
+filter_seen: false
+feature_aggregation_mode: concat
+user_key: ${dataset.user_key}
+item_key: ${dataset.item_key}
+score_key: score

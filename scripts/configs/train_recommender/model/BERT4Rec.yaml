@@ -1,0 +1,14 @@
+# @package _global_
+
+model:
+    _target_: source.recommender.model.BERT4RecModel
+    num_items: ???  # keep empty. Auto-resolved at runtime
+    embedding_dim: 128
+    num_blocks: 6
+    num_heads: 4
+    intermediate_dim: 256
+    dropout_p: 0.3
+    max_length: ${dataset.max_length}
+
+datamodule:
+    modeling_mode: masked
