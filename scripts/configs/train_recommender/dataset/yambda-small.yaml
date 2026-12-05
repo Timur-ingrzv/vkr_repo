@@ -1,7 +1,7 @@
-name: zvuk-large
+name: yambda-small
 
-user_key: user_id
-item_key: track_id
+user_key: uid
+item_key: item_id
 timestamp_key: timestamp
 feature_keys: []
 

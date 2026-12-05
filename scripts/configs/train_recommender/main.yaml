@@ -1,6 +1,6 @@
 defaults:
     - _self_
-    - dataset: zvuk-large
+    - dataset: yambda-small
     - model: SASRec
     - recommender: SequentialRecommender
 
