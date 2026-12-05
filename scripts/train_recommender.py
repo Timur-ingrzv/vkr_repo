@@ -57,7 +57,10 @@ def main(config: DictConfig) -> None:
     # Fix dtype
     ground_truth = datamodule.ground_truth
     dtype = ground_truth.schema[config.dataset.item_key]
-    recommendations = recommendations.with_columns(pl.col(config.dataset.item_key).cast(dtype))
+    recommendations = recommendations.with_columns(
+        pl.col(config.dataset.item_key).cast(ground_truth.schema[config.dataset.item_key]),
+        pl.col(config.dataset.user_key).cast(ground_truth.schema[config.dataset.user_key]),
+    )
 
     # === RUN EVALUATION ===
     metrics = {}

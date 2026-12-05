@@ -14,9 +14,6 @@ class TopPop(BaseHelper):
         day_key: str = "day",
         beta: float = 0.9,
         window_days: int = 30,
-        weight: float = 1.0,
-        log1p: bool = True,
-        normalization: Literal["none", "minmax", "zscore"] = "zscore",
         pad_token_id: int = 0,
     ) -> None:
    
