@@ -2,7 +2,7 @@ import logging
 import os
 import pickle
 from functools import cached_property
-from typing import Literal, Sequence
+from typing import Literal, Optional, Sequence
 
 import polars as pl
 from lightning import LightningDataModule
@@ -26,6 +26,7 @@ class SequentialDataModule(LightningDataModule):
         item_key: str = "item_id",
         timestamp_key: str = "timestamp",
         feature_keys: Sequence[str] = (),
+        day_key: Optional[str] = None,
         max_length: int = 64,
         batch_size: int = 128,
         num_workers: int = 16,
@@ -51,6 +52,12 @@ class SequentialDataModule(LightningDataModule):
 
         self.modeling_mode = modeling_mode
         logging.info(f"set modeling mode to {modeling_mode!r}.")
+
+        # day column is passed as one more feature: batch gets `inputs.{day_key}` and `labels.{day_key}`
+        # (day of each label), it is not embedded unless listed in `feature_keys`
+        self.day_key = day_key
+        if day_key is not None:
+            feature_keys = (*feature_keys, day_key)
 
         self.collator_params = dict(feature_keys=feature_keys)
 
@@ -117,6 +124,13 @@ class SequentialDataModule(LightningDataModule):
                 self.encode_items(self.test_interactions),
                 **self.dataset_params,
             )
+
+            # recommendation is requested on the day of ground truth interaction
+            if self.day_key is not None:
+                request_days = dict(self.ground_truth.select(self.user_key, self.day_key).iter_rows())
+
+                for example_data in self.test_dataset.data:
+                    example_data["request_day"] = request_days[example_data[self.user_key]]
 
     def train_dataloader(self) -> DataLoader:
         return DataLoader(

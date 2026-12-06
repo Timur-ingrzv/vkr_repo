@@ -3,6 +3,7 @@ name: yambda-small
 user_key: uid
 item_key: item_id
 timestamp_key: timestamp
+day_key: day  # day index from start of data, used by decay popularity prior
 feature_keys: []
 
 max_length: 256

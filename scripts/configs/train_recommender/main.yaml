@@ -22,6 +22,15 @@ enable_negative_sampling: True
 sampling_num_negatives: 5000
 sampling_alpha: 0.5
 
+# === DECAY POPULARITY PRIOR ===
+# logits += weight * log(decay_pop[day of target, item] + eps) in train / val / predict
+decay_pop:
+    enabled: False
+    beta: 0.9
+    window_days: 30
+    weight: 1.0
+    eps: 1.0e-8
+
 # === DATA PREPROCESSING ===
 enable_feedback_filtering: True
 feedback_filtering_threshold: 0.5

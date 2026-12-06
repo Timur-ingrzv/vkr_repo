@@ -10,3 +10,5 @@ feature_aggregation_mode: concat
 user_key: ${dataset.user_key}
 item_key: ${dataset.item_key}
 score_key: score
+day_key: ${dataset.day_key}
+pop_weight: ${decay_pop.weight}

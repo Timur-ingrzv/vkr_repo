@@ -1,11 +1,14 @@
+from __future__ import annotations
+
 import math
+from typing import Optional
 
 import numpy as np
 import polars as pl
 import torch
-from typing import Literal, Optional
 
-from .helpers.base_model import BaseHelper
+from .base_model import BaseHelper
+
 
 class DecayPop(BaseHelper):
     def __init__(
@@ -16,7 +19,7 @@ class DecayPop(BaseHelper):
         window_days: int = 30,
         pad_token_id: int = 0,
     ) -> None:
-   
+        super().__init__(pad_token_id=pad_token_id)
 
         self.item_key = item_key
         self.day_key = day_key
@@ -80,8 +83,47 @@ class DecayPop(BaseHelper):
         return self
 
     def get_scores(self, batch: dict, items_idx_col: str) -> torch.Tensor:
-        items = batch['items_idx_col']
+        items = batch[items_idx_col]
         return self.popularity[items]
+
+    def daily_table(self, num_days: int) -> np.ndarray:
+        """Decay popularity of every item for every reference day.
+
+        Row `d` equals `popularity` from `fit` with `reference_day = d`:
+            pop[d, i] = sum_{k=1..window_days} (1 - beta) * beta^(k-1) * x[d-k, i],
+        so day `d` itself is never used (same as `enrich_dataset`).
+
+        Args:
+            num_days (int): number of rows, days `0 .. num_days-1` (day counted from start of data).
+
+        Returns:
+            np.ndarray: float32 array of shape `(num_days, num_items)`.
+        """
+        item, day = self.item_key, self.day_key
+
+        rows = {
+            d: (np.asarray(items, dtype=np.int64), np.asarray(shares))
+            for d, items, shares in self.daily_shares.group_by(day).agg(item, "x").iter_rows()
+        }
+
+        table = np.zeros((num_days, self.num_items), dtype=np.float32)
+
+        for d in range(num_days):
+            for k in range(1, self.window_days + 1):
+                if d - k in rows:
+                    items, shares = rows[d - k]
+                    table[d, items] += (1 - self.beta) * self.beta ** (k - 1) * shares
+
+        row_sums = table.sum(axis=1, keepdims=True)
+
+        table = np.divide(
+            table,
+            row_sums,
+            out=np.zeros_like(table),
+            where=row_sums > 0
+        )
+
+        return table
 
     def enrich_dataset(self, data: pl.DataFrame) -> pl.DataFrame:
         item, day = self.item_key, self.day_key

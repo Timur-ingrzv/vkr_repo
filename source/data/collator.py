@@ -51,6 +51,10 @@ class DataCollator:
 
         batch = self._post_process_batch(batch)
 
+        # day of recommendation request (predict stage) -> LongTensor (B,)
+        if "request_day" in batch:
+            batch["request_day"] = torch.tensor(batch["request_day"])
+
         # add padding mask
         batch["padding_mask"] = batch["inputs"] == self.pad_token_id
 

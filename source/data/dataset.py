@@ -47,6 +47,10 @@ class SequentialDataset(Dataset):
         for key in self.feature_keys:
             example[f"inputs.{key}"] = torch.from_numpy(example_data[key][history_slice])
 
+        # day of recommendation request (set by `SequentialDataModule` for predict stage)
+        if "request_day" in example_data:
+            example["request_day"] = example_data["request_day"]
+
         return example
 
     def __len__(self) -> int:
