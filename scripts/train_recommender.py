@@ -47,7 +47,6 @@ def build_log_pop(datamodule: SequentialDataModule, config: DictConfig) -> torch
         beta=config.decay_pop.beta,
         window_days=config.decay_pop.window_days,
     ).fit(interactions, num_items=config.model.num_items)
-
     return torch.from_numpy(np.log(helper.daily_table(num_days) + config.decay_pop.eps))
 
 
@@ -70,7 +69,7 @@ def main(config: DictConfig) -> None:
 
     if config.decay_pop.enabled:
         recommender.set_log_pop(build_log_pop(datamodule, config))
-        logging.info("Enabled decay popularity prior in logits.")
+        logging.info("[DecayPop] Enabled decay popularity prior in logits.")
     logging.info(f"Initialized {recommender.__class__.__name__!r}.")
 
     # === TRAIN RECOMMENDER ===

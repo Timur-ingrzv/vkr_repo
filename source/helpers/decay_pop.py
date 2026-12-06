@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from typing import Optional
 
+import logging
 import numpy as np
 import polars as pl
 import torch
@@ -122,7 +123,7 @@ class DecayPop(BaseHelper):
             out=np.zeros_like(table),
             where=row_sums > 0
         )
-
+        logging.info(f'[DecayPop] Built table with shapes {table.shape}')
         return table
 
     def enrich_dataset(self, data: pl.DataFrame) -> pl.DataFrame:
