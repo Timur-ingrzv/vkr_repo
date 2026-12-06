@@ -58,7 +58,7 @@ def main(config: DictConfig) -> None:
     # === CREATE DATA MODULE ===
     datamodule: SequentialDataModule = hydra.utils.instantiate(
         config.datamodule,
-        day_key=config.dataset.day_key if config.decay_pop.enabled else None,
+        day_key=config.dataset.day_key
     )
 
     # === CREATE RECOMMENDER ===

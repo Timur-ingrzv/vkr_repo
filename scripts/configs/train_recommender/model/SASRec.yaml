@@ -10,6 +10,8 @@ model:
     dropout_p: 0.3
     activation: relu
     max_length: ${dataset.max_length}
+    time_aware_enables: false
+    time_span: 90
 
 datamodule:
     modeling_mode: causal

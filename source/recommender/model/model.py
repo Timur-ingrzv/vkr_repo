@@ -22,6 +22,7 @@ class RecommenderModel(nn.Module, ABC):
         inputs_embeddings: Optional[torch.Tensor] = None,
         padding_mask: Optional[torch.Tensor] = None,
         attention_mask: Optional[torch.Tensor] = None,
+        **kwargs,
     ) -> torch.Tensor:
         if inputs is not None:
             if inputs_embeddings is not None:
@@ -32,7 +33,7 @@ class RecommenderModel(nn.Module, ABC):
         if inputs_embeddings is None:
             raise ValueError("You have to specify either `inputs` or `inputs_embeddings`.")
 
-        return self._forward(inputs_embeddings, padding_mask, attention_mask)
+        return self._forward(inputs_embeddings, padding_mask, attention_mask, **kwargs,)
 
     @abstractmethod
     def _forward(
@@ -40,6 +41,7 @@ class RecommenderModel(nn.Module, ABC):
         inputs_embeddings: torch.Tensor,
         padding_mask: Optional[torch.Tensor],
         attention_mask: Optional[torch.Tensor],
+        **kwargs,
     ) -> torch.Tensor: ...
 
     def _freeze_padding_embedding_hook(self, grad: torch.Tensor) -> torch.Tensor:

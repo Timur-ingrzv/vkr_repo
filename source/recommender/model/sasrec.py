@@ -3,8 +3,11 @@ from typing import Literal, Optional
 import torch
 import torch.nn as nn
 
-from .attention import SelfAttention
-from .feed_forward_network import FeedForwardNetwork, SwiGLUFeedForwardNetwork
+from .attention import SelfAttention, TimeAwareSelfAttention
+from .feed_forward_network import (
+    FeedForwardNetwork,
+    SwiGLUFeedForwardNetwork,
+)
 from .model import RecommenderModel
 
 
@@ -16,27 +19,65 @@ class _SASRecBlock(nn.Module):
         intermediate_dim: int,
         dropout_p: float,
         activation: Literal["relu", "gelu", "silu", "swiglu"],
+        time_aware_enables: bool = False,
     ) -> None:
-        super(_SASRecBlock, self).__init__()
+        super().__init__()
+
+        self.time_aware_enables = time_aware_enables
 
         self.layer_norm1 = nn.LayerNorm(embedding_dim)
-        self.attention = SelfAttention(embedding_dim, num_heads, dropout_p, is_causal=True)
+
+        attention_cls = (
+            TimeAwareSelfAttention
+            if time_aware_enables
+            else SelfAttention
+        )
+
+        self.attention = attention_cls(
+            embedding_dim,
+            num_heads,
+            dropout_p,
+            is_causal=True,
+        )
 
         self.layer_norm2 = nn.LayerNorm(embedding_dim)
 
         if activation == "swiglu":
-            # NOTE: use 2/3 of intermediate_dim to maintain same parameter count as in standard FFN
-            self.ffn = SwiGLUFeedForwardNetwork(embedding_dim, intermediate_dim * 2 // 3, dropout_p)
+            self.ffn = SwiGLUFeedForwardNetwork(
+                embedding_dim,
+                intermediate_dim * 2 // 3,
+                dropout_p,
+            )
         else:
-            self.ffn = FeedForwardNetwork(embedding_dim, intermediate_dim, dropout_p, activation)
+            self.ffn = FeedForwardNetwork(
+                embedding_dim,
+                intermediate_dim,
+                dropout_p,
+                activation,
+            )
 
     def forward(
         self,
         x: torch.Tensor,
         padding_mask: Optional[torch.Tensor],
         attention_mask: Optional[torch.Tensor],
+        time_embeddings: Optional[dict] = None,
     ) -> torch.Tensor:
-        x = x + self.attention(self.layer_norm1(x), padding_mask, attention_mask)
+
+        if self.time_aware_enables:
+            x = x + self.attention(
+                self.layer_norm1(x),
+                padding_mask,
+                attention_mask,
+                **time_embeddings,
+            )
+        else:
+            x = x + self.attention(
+                self.layer_norm1(x),
+                padding_mask,
+                attention_mask,
+            )
+
         x = x + self.ffn(self.layer_norm2(x))
 
         return x
@@ -54,28 +95,10 @@ class SASRecModel(RecommenderModel):
         activation: Literal["relu", "gelu", "silu", "swiglu"] = "relu",
         max_length: int = 64,
         pad_token_id: int = 0,
+        time_aware_enables: bool = False,
+        time_span: int = 90,
     ) -> None:
-        """Self-Attentive Sequential Recommendation model from https://arxiv.org/pdf/1808.09781.
-
-        Args:
-            num_items (int): number of items.
-            embedding_dim (int): dimensionality of item embeddings.
-            num_blocks (int, optional): number of transformer blocks.
-                Defaults to 2.
-            num_heads (int, optional): number of attention heads.
-                Defaults to 2.
-            intermediate_dim (Optional[int], optional): dimensionality of feed-forward layers.
-                Defaults to None.
-            dropout_p (float, optional): dropout probability.
-                Defaults to 0.1.
-            activation (Literal["relu", "gelu", "silu", "swiglu"], optional): activation function used in feed-forward network.
-                Defaults to "relu".
-            max_length (int, optional): maximum sequence length.
-                Defaults to 64.
-            pad_token_id (int, optional): padding token id.
-                Defaults to 0.
-        """
-        super(SASRecModel, self).__init__(
+        super().__init__(
             num_items=num_items,
             embedding_dim=embedding_dim,
             pad_token_id=pad_token_id,
@@ -87,32 +110,162 @@ class SASRecModel(RecommenderModel):
         self.activation = activation
         self.max_length = max_length
 
+        self.time_aware_enables = time_aware_enables
+        self.time_span = time_span
+
         if intermediate_dim is None:
             intermediate_dim = embedding_dim * 4
 
         self.intermediate_dim = intermediate_dim
 
-        self.position_embedding = nn.Embedding(max_length, embedding_dim)
+        if self.time_aware_enables:
+            if time_span < 0:
+                raise ValueError("time_span must be non-negative")
+
+            self.position_k_embedding = nn.Embedding(
+                max_length,
+                embedding_dim,
+            )
+
+            self.position_v_embedding = nn.Embedding(
+                max_length,
+                embedding_dim,
+            )
+
+            self.time_k_embedding = nn.Embedding(
+                time_span + 1,
+                embedding_dim,
+            )
+
+            self.time_v_embedding = nn.Embedding(
+                time_span + 1,
+                embedding_dim,
+            )
+
+        else:
+            self.position_embedding = nn.Embedding(
+                max_length,
+                embedding_dim,
+            )
+
         self.embedding_dropout = nn.Dropout(p=dropout_p)
         self.blocks = nn.ModuleList()
         self.layer_norm = nn.LayerNorm(embedding_dim)
 
         for _ in range(num_blocks):
-            self.blocks.append(_SASRecBlock(embedding_dim, num_heads, intermediate_dim, dropout_p, activation))
+            self.blocks.append(
+                _SASRecBlock(
+                    embedding_dim,
+                    num_heads,
+                    intermediate_dim,
+                    dropout_p,
+                    activation,
+                    time_aware_enables=time_aware_enables,
+                )
+            )
+
+    def _compute_time_intervals(
+        self,
+        days: torch.Tensor,
+    ) -> torch.Tensor:
+        """
+        (B, L) -> (B, L, L)
+        """
+        days = days.long()
+
+        return (
+            days.unsqueeze(-1) - days.unsqueeze(-2)
+        ).abs().clamp(max=self.time_span)
+
+    def _get_time_embeddings(
+        self,
+        days: torch.Tensor,
+        positions: torch.Tensor,
+    ) -> dict:
+
+        time_intervals = self._compute_time_intervals(days)
+
+        return {
+            "position_k": self.embedding_dropout(
+                self.position_k_embedding(positions)
+            ),
+            "position_v": self.embedding_dropout(
+                self.position_v_embedding(positions)
+            ),
+            "time_k": self.embedding_dropout(
+                self.time_k_embedding(time_intervals)
+            ),
+            "time_v": self.embedding_dropout(
+                self.time_v_embedding(time_intervals)
+            ),
+        }
 
     def _forward(
         self,
         inputs_embeddings: torch.Tensor,
         padding_mask: Optional[torch.Tensor],
         attention_mask: Optional[torch.Tensor],
+        days: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        x = inputs_embeddings
 
-        x *= self.embedding_dim**0.5
-        x += self.position_embedding(torch.arange(x.shape[1], dtype=torch.long, device=x.device))
+        x = inputs_embeddings * self.embedding_dim**0.5
+
+        positions = torch.arange(
+            x.shape[1],
+            dtype=torch.long,
+            device=x.device,
+        )
+
+        time_embeddings = None
+        pad_mask = None
+
+        if self.time_aware_enables:
+            if days is None:
+                raise ValueError(
+                    "days must be provided for time-aware SASRec"
+                )
+
+            if days.shape != x.shape[:2]:
+                raise ValueError(
+                    "days must have shape (B, L)"
+                )
+
+            days = days.to(x.device)
+
+            time_embeddings = self._get_time_embeddings(
+                days,
+                positions,
+            )
+
+            if padding_mask is not None:
+                pad_mask = (
+                    padding_mask
+                    if padding_mask.dtype == torch.bool
+                    else torch.isneginf(padding_mask)
+                ).unsqueeze(-1)
+
+        else:
+            x = x + self.position_embedding(positions)
+
         x = self.embedding_dropout(x)
 
-        for block in self.blocks:
-            x = block(x, padding_mask, attention_mask)
+        if pad_mask is not None:
+            x = x.masked_fill(pad_mask, 0.0)
 
-        return self.layer_norm(x)
+        for block in self.blocks:
+            x = block(
+                x,
+                padding_mask,
+                attention_mask,
+                time_embeddings,
+            )
+
+            if pad_mask is not None:
+                x = x.masked_fill(pad_mask, 0.0)
+
+        x = self.layer_norm(x)
+
+        if pad_mask is not None:
+            x = x.masked_fill(pad_mask, 0.0)
+
+        return x

@@ -7,6 +7,7 @@ import torch
 from typing import Literal, Optional
 
 from .helpers.base_model import BaseHelper
+
 class TopPop(BaseHelper):
     def __init__(
         self,

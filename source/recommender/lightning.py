@@ -58,10 +58,20 @@ class SequentialRecommender(LightningModule):
 
     def forward(self, batch: dict) -> torch.Tensor:
         inputs_embeddings = self.get_inputs_embeddings(batch)
+
+        kwargs = {}
+
+        if getattr(self.model, "time_aware_enables", False):
+            if self.day_key is None:
+                raise ValueError("day_key must be specified for TiSASRec")
+
+            kwargs["days"] = batch[f"inputs.{self.day_key}"]
+
         return self.model(
             inputs_embeddings=inputs_embeddings,
             padding_mask=batch.get("padding_mask"),
             attention_mask=batch.get("attention_mask"),
+            **kwargs,
         )
 
     def training_step(self, batch: dict, batch_index: Optional[int] = None) -> dict:
