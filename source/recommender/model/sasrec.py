@@ -97,6 +97,7 @@ class SASRecModel(RecommenderModel):
         pad_token_id: int = 0,
         time_aware_enables: bool = False,
         time_span: int = 90,
+        use_time_embeddings: bool = False,
     ) -> None:
         super().__init__(
             num_items=num_items,
@@ -112,6 +113,16 @@ class SASRecModel(RecommenderModel):
 
         self.time_aware_enables = time_aware_enables
         self.time_span = time_span
+        self.use_time_embeddings = use_time_embeddings
+
+        if time_aware_enables and use_time_embeddings:
+            raise ValueError(
+                "time_aware_enables and use_time_embeddings "
+                "cannot be enabled simultaneously"
+            )
+
+        if (time_aware_enables or use_time_embeddings) and time_span < 0:
+            raise ValueError("time_span must be non-negative")
 
         if intermediate_dim is None:
             intermediate_dim = embedding_dim * 4
@@ -119,9 +130,6 @@ class SASRecModel(RecommenderModel):
         self.intermediate_dim = intermediate_dim
 
         if self.time_aware_enables:
-            if time_span < 0:
-                raise ValueError("time_span must be non-negative")
-
             self.position_k_embedding = nn.Embedding(
                 max_length,
                 embedding_dim,
@@ -147,6 +155,12 @@ class SASRecModel(RecommenderModel):
                 max_length,
                 embedding_dim,
             )
+
+            if self.use_time_embeddings:
+                self.time_embedding = nn.Embedding(
+                    time_span + 1,
+                    embedding_dim,
+                )
 
         self.embedding_dropout = nn.Dropout(p=dropout_p)
         self.blocks = nn.ModuleList()
@@ -200,6 +214,46 @@ class SASRecModel(RecommenderModel):
             ),
         }
 
+    def _get_time_gap_embeddings(
+        self,
+        days: torch.Tensor,
+        padding_mask: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """
+        (B, L) -> (B, L, E)
+        """
+        days = days.long()
+
+        time_gaps = torch.diff(
+            days,
+            dim=-1,
+            prepend=days[:, :1],
+        ).clamp(min=0, max=self.time_span)
+
+        valid_gaps = torch.ones_like(
+            days,
+            dtype=torch.bool,
+        )
+
+        valid_gaps[:, 0] = False
+
+        if padding_mask is not None:
+            pad_mask = (
+                padding_mask
+                if padding_mask.dtype == torch.bool
+                else torch.isneginf(padding_mask)
+            )
+
+            valid_gaps = valid_gaps & ~pad_mask
+            valid_gaps[:, 1:] &= ~pad_mask[:, :-1]
+
+        time_embeddings = self.time_embedding(time_gaps)
+
+        return time_embeddings.masked_fill(
+            ~valid_gaps.unsqueeze(-1),
+            0.0,
+        )
+
     def _forward(
         self,
         inputs_embeddings: torch.Tensor,
@@ -219,10 +273,10 @@ class SASRecModel(RecommenderModel):
         time_embeddings = None
         pad_mask = None
 
-        if self.time_aware_enables:
+        if self.time_aware_enables or self.use_time_embeddings:
             if days is None:
                 raise ValueError(
-                    "days must be provided for time-aware SASRec"
+                    "days must be provided for time-aware modeling"
                 )
 
             if days.shape != x.shape[:2]:
@@ -232,6 +286,7 @@ class SASRecModel(RecommenderModel):
 
             days = days.to(x.device)
 
+        if self.time_aware_enables:
             time_embeddings = self._get_time_embeddings(
                 days,
                 positions,
@@ -246,6 +301,12 @@ class SASRecModel(RecommenderModel):
 
         else:
             x = x + self.position_embedding(positions)
+
+            if self.use_time_embeddings:
+                x = x + self._get_time_gap_embeddings(
+                    days,
+                    padding_mask,
+                )
 
         x = self.embedding_dropout(x)
 

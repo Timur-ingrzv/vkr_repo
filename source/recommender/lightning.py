@@ -61,9 +61,12 @@ class SequentialRecommender(LightningModule):
 
         kwargs = {}
 
-        if getattr(self.model, "time_aware_enables", False):
+        if (
+            getattr(self.model, "time_aware_enables", False)
+            or getattr(self.model, "use_time_embeddings", False)
+        ):
             if self.day_key is None:
-                raise ValueError("day_key must be specified for TiSASRec")
+                raise ValueError("day_key must be specified")
 
             kwargs["days"] = batch[f"inputs.{self.day_key}"]
 

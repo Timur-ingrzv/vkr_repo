@@ -12,6 +12,7 @@ model:
     max_length: ${dataset.max_length}
     time_aware_enables: false
     time_span: 90
+    use_time_embeddings: false
 
 datamodule:
     modeling_mode: causal
