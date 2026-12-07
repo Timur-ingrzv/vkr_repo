@@ -17,10 +17,56 @@ from source.comet_logging import CometExperimentLogger, init_experiment, log_con
 from source.data.lightning import SequentialDataModule
 from source.helpers import DecayPop
 from source.recommender.lightning import SequentialRecommender
+from lightning.pytorch.callbacks import BasePredictionWriter
 
 # load environment variables (DATA_DIR, CHECKPOINT_DIR, COMET_*) from `.env` in repo root
 load_dotenv()
 
+class DistributedPredictionWriter(BasePredictionWriter):
+    def __init__(self) -> None:
+        super().__init__(write_interval="epoch")
+
+        self.recommendations = None
+
+    def write_on_epoch_end(
+        self,
+        trainer,
+        pl_module,
+        predictions,
+        batch_indices,
+    ) -> None:
+
+        output_dir = os.path.join(
+            trainer.checkpoint_callback.dirpath,
+            "predictions",
+        )
+
+        os.makedirs(output_dir, exist_ok=True)
+
+        rank = trainer.global_rank
+
+        recommendations = pl.concat(predictions)
+
+        recommendations.write_parquet(
+            os.path.join(output_dir, f"rank_{rank}.parquet")
+        )
+
+        trainer.strategy.barrier()
+
+        if trainer.is_global_zero:
+            self.recommendations = pl.concat([
+                pl.read_parquet(
+                    os.path.join(output_dir, f"rank_{i}.parquet")
+                )
+                for i in range(trainer.world_size)
+            ])
+
+            for i in range(trainer.world_size):
+                os.remove(
+                    os.path.join(output_dir, f"rank_{i}.parquet")
+                )
+
+            os.rmdir(output_dir)
 
 def build_log_pop(datamodule: SequentialDataModule, config: DictConfig) -> torch.Tensor:
     """Log decay popularity table `(num_days, num_items)` for popularity prior in logits.
@@ -50,71 +96,148 @@ def build_log_pop(datamodule: SequentialDataModule, config: DictConfig) -> torch
     return torch.from_numpy(np.log(helper.daily_table(num_days) + config.decay_pop.eps))
 
 
-@hydra.main(config_path="configs/train_recommender", config_name="main", version_base=None)
+@hydra.main(
+    config_path="configs/train_recommender",
+    config_name="main",
+    version_base=None,
+)
 def main(config: DictConfig) -> None:
     experiment = init_experiment(config)
+
     seed_everything(config.seed)
 
     # === CREATE DATA MODULE ===
     datamodule: SequentialDataModule = hydra.utils.instantiate(
         config.datamodule,
-        day_key=config.dataset.day_key
+        day_key=config.dataset.day_key,
     )
 
     # === CREATE RECOMMENDER ===
-    config.model.num_items = max(datamodule.item_mapping.values()) + 1
+    config.model.num_items = max(
+        datamodule.item_mapping.values()
+    ) + 1
 
-    recommender: SequentialRecommender = hydra.utils.instantiate(config.recommender)
+    recommender: SequentialRecommender = hydra.utils.instantiate(
+        config.recommender
+    )
+
     recommender.init_weights()
 
     if config.decay_pop.enabled:
-        recommender.set_log_pop(build_log_pop(datamodule, config))
-        logging.info("[DecayPop] Enabled decay popularity prior in logits.")
-    logging.info(f"Initialized {recommender.__class__.__name__!r}.")
+        recommender.set_log_pop(
+            build_log_pop(datamodule, config)
+        )
 
-    # === TRAIN RECOMMENDER ===
-    run_id = experiment.get_key() if experiment is not None else uuid4().hex
-    config.model_checkpoint.dirpath = os.path.join(config.checkpoint_dir, run_id)
+        logging.info(
+            "[DecayPop] Enabled decay popularity prior in logits."
+        )
+
+    logging.info(
+        f"Initialized {recommender.__class__.__name__!r}."
+    )
+
+    # === CONFIGURE CHECKPOINTS ===
+    run_id = (
+        experiment.get_key()
+        if experiment is not None
+        else uuid4().hex
+    )
+
+    config.model_checkpoint.dirpath = os.path.join(
+        config.checkpoint_dir,
+        run_id,
+    )
+
+    # === CONFIGURE LOGGER ===
+    logger = (
+        CometExperimentLogger(experiment)
+        if experiment is not None
+        else False
+    )
 
     if experiment is not None:
         log_config(experiment, config)
-        trainer: Trainer = hydra.utils.instantiate(config.trainer, logger=CometExperimentLogger(experiment))
-    else:
-        trainer: Trainer = hydra.utils.instantiate(config.trainer)
 
-    trainer.fit(recommender, datamodule=datamodule)
+    # === CREATE TRAINER ===
+    trainer: Trainer = hydra.utils.instantiate(
+        config.trainer,
+        logger=logger,
+    )
 
-    # === LOAD BEST MODEL CHECKPOINT ===
-    recommender.load_state_dict(torch.load(trainer.checkpoint_callback.best_model_path)["state_dict"])
+    prediction_writer = DistributedPredictionWriter()
 
-    # === MAKE RECOMMENDATIONS ===
-    recommendations = pl.concat(trainer.predict(recommender, datamodule=datamodule))
-    recommendations = datamodule.decode_items(recommendations)
+    trainer.callbacks.append(prediction_writer)
 
-    # Fix dtype
+    # === TRAIN RECOMMENDER ===
+    trainer.fit(
+        recommender,
+        datamodule=datamodule,
+    )
+
+    # === MAKE DISTRIBUTED RECOMMENDATIONS ===
+    trainer.predict(
+        recommender,
+        datamodule=datamodule,
+        ckpt_path="best",
+        return_predictions=False,
+    )
+
+    # === EVALUATE ONLY ON RANK 0 ===
+    if not trainer.is_global_zero:
+        return
+
+    recommendations = prediction_writer.recommendations
+
+    recommendations = datamodule.decode_items(
+        recommendations
+    )
+
+    # === FIX DTYPE ===
     ground_truth = datamodule.ground_truth
-    dtype = ground_truth.schema[config.dataset.item_key]
+
     recommendations = recommendations.with_columns(
-        pl.col(config.dataset.item_key).cast(ground_truth.schema[config.dataset.item_key]),
-        pl.col(config.dataset.user_key).cast(ground_truth.schema[config.dataset.user_key]),
+        pl.col(config.dataset.item_key).cast(
+            ground_truth.schema[config.dataset.item_key]
+        ),
+        pl.col(config.dataset.user_key).cast(
+            ground_truth.schema[config.dataset.user_key]
+        ),
     )
 
     # === RUN EVALUATION ===
-    metrics = {}
-
     evaluator = OfflineMetrics(
-        [metric_cls(topk=[10, 50, 100]) for metric_cls in (Coverage, HitRate, MRR, NDCG, Surprisal)],
+        [
+            metric_cls(topk=[10, 50, 100])
+            for metric_cls in (
+                Coverage,
+                HitRate,
+                MRR,
+                NDCG,
+                Surprisal,
+            )
+        ],
         query_column=config.dataset.user_key,
         item_column=config.dataset.item_key,
         rating_column="score",
     )
-    metrics.update(evaluator(recommendations, ground_truth, datamodule.train_interactions))
+
+    metrics = evaluator(
+        recommendations,
+        ground_truth,
+        datamodule.train_interactions,
+    )
 
     for name, value in metrics.items():
         print(f"{name.ljust(20)}\t{value:.3f}")
 
+    # === LOG TEST METRICS ===
     if experiment is not None:
-        experiment.log_metrics(metrics, prefix="test")
+        experiment.log_metrics(
+            metrics,
+            prefix="test",
+            step=trainer.global_step,
+        )
+
         experiment.end()
 
 

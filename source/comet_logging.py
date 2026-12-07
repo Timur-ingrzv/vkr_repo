@@ -16,18 +16,19 @@ CONFIG_ASSET_NAME = "config.yaml"
 
 
 def init_experiment(config: DictConfig) -> Optional[comet_ml.Experiment]:
-    """Create Comet ML experiment if logging is enabled.
+    rank = int(
+        os.environ.get(
+            "RANK",
+            os.environ.get("LOCAL_RANK", "0"),
+        )
+    )
 
-    Credentials are taken from environment variables:
-    `COMET_API_KEY` (required) and `COMET_WORKSPACE` (optional).
-    """
-    if not config.enable_comet_logging:
+    if not config.enable_comet_logging or rank != 0:
         return None
 
     experiment = comet_ml.Experiment(
         project_name=config.project_name or os.environ.get("COMET_PROJECT_NAME"),
         workspace=os.environ.get("COMET_WORKSPACE"),
-        # metrics are logged explicitly via `CometExperimentLogger`
         auto_metric_logging=False,
     )
 
