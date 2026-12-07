@@ -18,6 +18,7 @@ from source.data.lightning import SequentialDataModule
 from source.helpers import DecayPop
 from source.recommender.lightning import SequentialRecommender
 from lightning.pytorch.callbacks import BasePredictionWriter
+from lightning.pytorch.loggers.logger import DummyLogger
 
 # load environment variables (DATA_DIR, CHECKPOINT_DIR, COMET_*) from `.env` in repo root
 load_dotenv()
@@ -152,17 +153,19 @@ def main(config: DictConfig) -> None:
     logger = (
         CometExperimentLogger(experiment)
         if experiment is not None
-        else False
+        else DummyLogger()
+    )
+
+    trainer_factory = hydra.utils.instantiate(
+        config.trainer,
+        _partial_=True,
     )
 
     if experiment is not None:
         log_config(experiment, config)
 
     # === CREATE TRAINER ===
-    trainer: Trainer = hydra.utils.instantiate(
-        config.trainer,
-        logger=logger,
-    )
+    trainer: Trainer = trainer_factory(logger=logger)
 
     prediction_writer = DistributedPredictionWriter()
 
