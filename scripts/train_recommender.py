@@ -9,7 +9,7 @@ from lightning.pytorch.callbacks import BasePredictionWriter
 from omegaconf import DictConfig
 from replay.metrics import MRR, NDCG, Coverage, HitRate, OfflineMetrics, Surprisal
 
-from source.tensorboard_logging import configure_run, export_run
+from source.tensorboard_logging import configure_run, export_run, process_rank
 from source.data.lightning import SequentialDataModule
 from source.helpers.build import build_helpers
 from source.recommender.lightning import SequentialRecommender
@@ -178,4 +178,6 @@ def main(config: DictConfig) -> None:
 
 
 if __name__ == "__main__":
+    if process_rank() != 0:
+        logging.disable(logging.CRITICAL)
     main()

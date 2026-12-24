@@ -9,6 +9,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import hydra
 import torch
 from lightning.pytorch.loggers import TensorBoardLogger
+from lightning.pytorch.loggers.logger import DummyLogger
 from omegaconf import DictConfig, OmegaConf
 
 from .data.lightning import SequentialDataModule
@@ -16,33 +17,55 @@ from .helpers.build import build_helpers
 from .recommender.lightning import SequentialRecommender
 
 
-def configure_run(config: DictConfig) -> TensorBoardLogger:
-    """Give Lightning's DDP subprocesses the same run and checkpoint directories."""
-    rank = int(os.environ.get("RANK", os.environ.get("LOCAL_RANK", 0)))
+def process_rank() -> int:
+    """Resolve the rank before Trainer initialization in single-node Lightning DDP."""
+    return int(os.environ.get("RANK", os.environ.get("LOCAL_RANK", 0)))
+
+
+class WorkerLogger(DummyLogger):
+    """Expose the shared run directory without creating a TensorBoard writer."""
+
+    def __init__(self, log_dir: Path):
+        super().__init__()
+        self._log_dir = str(log_dir)
+
+    @property
+    def log_dir(self) -> str:
+        return self._log_dir
+
+
+def configure_run(config: DictConfig) -> TensorBoardLogger | WorkerLogger:
+    rank = process_rank()
     if rank == 0:
         os.environ["RECSYS_RUN_ID"] = f"{datetime.now():%Y%m%d-%H%M%S}-{uuid4().hex[:8]}"
     run_id = os.environ["RECSYS_RUN_ID"]
     name = config.experiment_name or config.model._target_.split(".")[-1]
+    base = Path(config.checkpoint_dir).resolve()
+    version = f"{name}-{run_id}"
+    root = base / config.project_name / version
+    config.model_checkpoint.dirpath = str(root / "checkpoints")
+    if rank != 0:
+        return WorkerLogger(root)
+
     logger = TensorBoardLogger(
-        save_dir=str(Path(config.checkpoint_dir).resolve()),
+        save_dir=str(base),
         name=config.project_name,
-        version=f"{name}-{run_id}",
+        version=version,
         default_hp_metric=False,
     )
-    root = Path(logger.log_dir)
-    config.model_checkpoint.dirpath = str(root / "checkpoints")
-    if rank == 0:
-        root.mkdir(parents=True, exist_ok=False)
-        OmegaConf.save(config, root / "config.yaml", resolve=True)
-        logger.log_hyperparams(OmegaConf.to_container(config, resolve=True))
-        logger.experiment.add_text("configuration", "```yaml\n" + OmegaConf.to_yaml(config, resolve=True) + "```")
-        logger.save()
-        logging.info("TensorBoard run: %s", root)
+    root.mkdir(parents=True, exist_ok=False)
+    OmegaConf.save(config, root / "config.yaml", resolve=True)
+    logger.log_hyperparams(OmegaConf.to_container(config, resolve=True))
+    logger.experiment.add_text("configuration", "```yaml\n" + OmegaConf.to_yaml(config, resolve=True) + "```")
+    logger.save()
+    logging.info("TensorBoard run: %s", root)
     return logger
 
 
-def export_run(logger: TensorBoardLogger, metrics: dict, step: int) -> Path:
+def export_run(logger: TensorBoardLogger | WorkerLogger, metrics: dict, step: int) -> Path | None:
     """Flush test scalars and package portable logs without model weights or input data."""
+    if isinstance(logger, WorkerLogger) or process_rank() != 0:
+        return None
     root = Path(logger.log_dir)
     scores = {name: float(value) for name, value in metrics.items()}
     logger.log_metrics({f"test/{name}": value for name, value in scores.items()}, step=step)
