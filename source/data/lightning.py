@@ -94,6 +94,21 @@ class SequentialDataModule(LightningDataModule):
             pin_memory=True,
         )
 
+    def split_helper_train(self, days: int) -> pl.DataFrame:
+        """Reserve the initial calendar window before fitting the model and sampler."""
+        if not self.day_key or days <= 0:
+            raise ValueError("Helper split requires a day column and a positive number of days")
+        train = self.train_interactions
+        first = train[self.day_key].min()
+        if first is None or train[self.day_key].null_count():
+            raise ValueError("Helper split requires nonempty training data with valid day indices")
+        boundary = first + days
+        remaining = train.filter(pl.col(self.day_key) >= boundary)
+        if remaining.is_empty() or not remaining[self.user_key].is_duplicated().any():
+            raise ValueError(f"No train sequences of length >= 2 remain after reserving {days} days")
+        self.train_interactions = remaining
+        return train.filter(pl.col(self.day_key) < boundary)
+
     def setup(self, stage: str) -> None:
         if stage == "fit":
             train_interactions = self.encode_items(self.train_interactions)

@@ -23,7 +23,6 @@ class SequentialRecommender(LightningModule):
         item_key: str = "item_id",
         score_key: str = "score",
         day_key: Optional[str] = None,
-        pop_weight: float = 1.0,
     ) -> None:
         super(SequentialRecommender, self).__init__()
 
@@ -50,11 +49,8 @@ class SequentialRecommender(LightningModule):
         self.item_key = item_key
         self.score_key = score_key
 
-        # popularity prior: logits += pop_weight * log_pop[day of target, item], see `set_log_pop`
         self.day_key = day_key
-        self.pop_weight = pop_weight
-        # not persistent: table is rebuilt from data and not stored in checkpoints
-        self.register_buffer("log_pop", None, persistent=False)
+        self.helpers = nn.ModuleList()
 
     def forward(self, batch: dict) -> torch.Tensor:
         inputs_embeddings = self.get_inputs_embeddings(batch)
@@ -84,17 +80,13 @@ class SequentialRecommender(LightningModule):
         if "neg_samples" in batch:
             logits = self._compute_sampled_logits(hidden_states, labels, batch["neg_samples"])
 
-            if self.log_pop is not None:
-                logits = logits + self.pop_weight * self._sampled_log_pop(batch, labels, batch["neg_samples"])
-
+            self._add_helper_scores(logits, batch, batch["neg_samples"])
             labels = torch.where(labels == -100, labels, 0)
         else:
             logits = self._compute_full_logits(hidden_states)
+            self._add_helper_scores(logits, batch)
 
-            if self.log_pop is not None:
-                logits = logits + self.pop_weight * self.log_pop[batch[f"labels.{self.day_key}"]]
-
-        loss = nn.functional.cross_entropy(logits.view(-1, logits.shape[-1]), labels.view(-1))
+        loss = nn.functional.cross_entropy(logits.view(-1, logits.shape[-1]), labels.reshape(-1))
         self.log("recommender-train-loss", loss, prog_bar=True, on_step=True, batch_size=batch["inputs"].shape[0])
 
         return {"loss": loss, "hidden_states": hidden_states}
@@ -146,37 +138,28 @@ class SequentialRecommender(LightningModule):
 
         return torch.cat((pos_samples_logits, neg_samples_logits), dim=-1)
 
-    def set_log_pop(self, log_pop: torch.Tensor) -> None:
-        """Set popularity prior added to logits.
+    def _add_helper_scores(
+        self, logits: torch.Tensor, batch: dict, negatives: Optional[torch.Tensor] = None
+    ) -> None:
+        if negatives is None:
+            for helper in self.helpers:
+                helper.add_full_scores(logits, batch)
+            return
+        if not self.helpers:
+            return
 
-        Args:
-            log_pop (torch.Tensor): float tensor of shape `(num_days, num_items)`,
-                `log_pop[d, i]` - log decay popularity of item `i` on day `d` (see `DecayPop.daily_table`).
-        """
-        self.log_pop = log_pop
-
-    def _sampled_log_pop(self, batch: dict, labels: torch.Tensor, neg_samples: torch.Tensor) -> torch.Tensor:
-        """Popularity prior aligned with `_compute_sampled_logits` output.
-
-        Args:
-            batch (dict): batch with `labels.{day_key}` of shape `(B, L)`.
-            labels (torch.Tensor): item labels of shape `(B, L)`, -100 for ignored positions.
-            neg_samples (torch.Tensor): negative items of shape `(N,)` or `(B, N)`.
-
-        Returns:
-            torch.Tensor: tensor of shape `(B, L, 1 + N)`, column 0 - positive item.
-        """
-        days = batch[f"labels.{self.day_key}"]  # (B, L)
-
-        pos_samples = torch.where(labels != -100, labels, self.model.pad_token_id)
-        pos_log_pop = self.log_pop[days, pos_samples].unsqueeze(-1)  # (B, L, 1)
-
-        if neg_samples.dim() == 2:
-            neg_samples = neg_samples.unsqueeze(1)  # (B, 1, N)
-
-        neg_log_pop = self.log_pop[days.unsqueeze(-1), neg_samples]  # (B, L, N)
-
-        return torch.cat((pos_log_pop, neg_log_pop), dim=-1)
+        positives = batch["labels"].masked_fill(batch["labels"] == -100, self.model.pad_token_id)
+        if negatives.ndim == 2:
+            negatives = negatives.unsqueeze(1)
+        # Bound temporary int64 lookup tensors even for long sequences and many negatives.
+        block_size = max(1, 2**22 // positives.numel())
+        for helper in self.helpers:
+            query = {**batch, "candidates": positives.unsqueeze(-1)}
+            logits[..., :1].add_(helper.get_scores(query, "candidates"), alpha=helper.weight)
+            for start in range(0, negatives.size(-1), block_size):
+                query["candidates"] = negatives[..., start:start + block_size]
+                scores = helper.get_scores(query, "candidates")
+                logits[..., start + 1:start + 1 + block_size].add_(scores, alpha=helper.weight)
 
     def _init_inputs_proj(self) -> nn.Linear:
         inputs_dim = self.model.embedding_dim
@@ -211,10 +194,7 @@ class SequentialRecommender(LightningModule):
     def recommend(self, batch: dict, k: Optional[int] = None) -> tuple[torch.Tensor, torch.Tensor]:
         logits = self(batch)[:, -1] @ self.model.item_embedding.weight.T
 
-        if self.log_pop is not None:
-            # eval: day of last (target) interaction; predict: day of ground truth interaction
-            days = batch["request_day"] if "request_day" in batch else batch[f"labels.{self.day_key}"]
-            logits = logits + self.pop_weight * self.log_pop[days]
+        self._add_helper_scores(logits, batch)
 
         return self._recommend(logits, batch["history"], k if k is not None else self.max_k)
 

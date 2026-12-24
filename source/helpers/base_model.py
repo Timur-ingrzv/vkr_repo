@@ -1,22 +1,20 @@
 from __future__ import annotations
-import numpy as np
-import polars as pl
-import torch
-
 
 from abc import ABC, abstractmethod
 from typing import Literal, Optional
 
+import polars as pl
+import torch
 
 
-class BaseHelper(ABC):
+class BaseHelper(torch.nn.Module, ABC):
     """Base class for simple baseline recommenders ("helpers") whose scores are added to model logits.
 
     A helper produces a score for every item in the *encoded* item space (the same index space as the
     columns of SASRec logits: column `i` corresponds to item with index `i`, index 0 is padding).
     The final scores used for ranking are:
 
-        logits + weight * normalize(helper_scores)
+        logits + weight * helper_scores
 
     Subclasses must implement:
         * `fit` - estimate item scores from (encoded) interactions;
@@ -31,6 +29,8 @@ class BaseHelper(ABC):
         pad_token_id (int, optional): index of padding item, its score is never boosted. Defaults to 0.
     """
 
+    requires_training = False
+
     def __init__(
         self,
         weight: float = 1.0,
@@ -38,6 +38,7 @@ class BaseHelper(ABC):
         normalization: Literal["none", "minmax", "zscore"] = "zscore",
         pad_token_id: int = 0,
     ) -> None:
+        super().__init__()
         if normalization not in ("none", "minmax", "zscore"):
             raise ValueError(f"Normalization {normalization!r} is not supported.")
 
@@ -72,12 +73,8 @@ class BaseHelper(ABC):
 
     @abstractmethod
     def get_scores(self, batch: dict, items_idx_col: str) -> torch.Tensor:
-        """Return raw (not normalized) item scores for a batch.
+        """Score candidate IDs with a trailing candidate axis, or the full catalog for None."""
 
-        Args:
-            batch (dict): batch produced by data collator (contains user ids, `history`, `inputs`, ...).
-            items_idx_col (str): key in dict for items_idx
-
-        Returns:
-            torch.Tensor: tensor of shape `(B, num_items)` or `(1, num_items)` for non-personalized helpers.
-        """
+    def add_full_scores(self, logits: torch.Tensor, batch: dict) -> None:
+        """Add scores to fresh logits in place. Sparse helpers can override this."""
+        logits.add_(self.get_scores({**batch, "candidates": None}, "candidates"), alpha=self.weight)

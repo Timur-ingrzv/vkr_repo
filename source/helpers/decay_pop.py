@@ -19,8 +19,11 @@ class DecayPop(BaseHelper):
         beta: float = 0.9,
         window_days: int = 30,
         pad_token_id: int = 0,
+        weight: float = 1.0,
     ) -> None:
-        super().__init__(pad_token_id=pad_token_id)
+        super().__init__(pad_token_id=pad_token_id, weight=weight)
+        self.register_buffer("log_pop", None, persistent=False)
+        self.register_buffer("popularity", None, persistent=False)
 
         self.item_key = item_key
         self.day_key = day_key
@@ -85,7 +88,12 @@ class DecayPop(BaseHelper):
 
     def get_scores(self, batch: dict, items_idx_col: str) -> torch.Tensor:
         items = batch[items_idx_col]
-        return self.popularity[items]
+        if self.log_pop is None:
+            return self.popularity if items is None else self.popularity[items]
+        days = batch["request_day"] if "request_day" in batch else batch[f"labels.{self.day_key}"]
+        if items is None:
+            return self.log_pop[days]
+        return self.log_pop[days.unsqueeze(-1), items]
 
     def daily_table(self, num_days: int) -> np.ndarray:
         """Decay popularity of every item for every reference day.

@@ -11,6 +11,7 @@ from omegaconf import DictConfig, OmegaConf
 
 from .data.lightning import SequentialDataModule
 from .recommender.lightning import SequentialRecommender
+from .helpers.build import build_helpers
 
 CONFIG_ASSET_NAME = "config.yaml"
 
@@ -84,12 +85,20 @@ def restore_experiment(experiment_key: str) -> tuple[SequentialDataModule, Seque
     )
     config = OmegaConf.create(api_experiment.get_asset(asset_id, return_type="text"))
 
-    datamodule: SequentialDataModule = hydra.utils.instantiate(config.datamodule)
+    datamodule: SequentialDataModule = hydra.utils.instantiate(
+        config.datamodule, day_key=config.dataset.get("day_key")
+    )
 
     # === CREATE RECOMMENDER ===
     config.model.num_items = max(datamodule.item_mapping.values()) + 1
 
-    recommender: SequentialRecommender = hydra.utils.instantiate(config.recommender)
+    # Older assets stored the DecayPop weight on the recommender.
+    recommender_config = config.recommender
+    legacy_weight = recommender_config.pop("pop_weight", None)
+    if legacy_weight is not None and config.get("decay_pop"):
+        config.decay_pop.weight = legacy_weight
+    recommender: SequentialRecommender = hydra.utils.instantiate(recommender_config)
+    recommender.helpers.extend(build_helpers(datamodule, config))
 
     # === LOAD CHECKPOINT ===
     ckpt_path = os.path.join(config.checkpoint_dir, experiment_key)

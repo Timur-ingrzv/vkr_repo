@@ -22,6 +22,26 @@ enable_negative_sampling: True
 sampling_num_negatives: 5000
 sampling_alpha: 0.5
 
+helper_split:
+    days: 30
+
+sansa:
+    enabled: false
+    weight: 1.0
+    context_length: 20
+    l2: 20.0
+    weight_matrix_density: 0.0001
+    factorization_shift_step: 0.001
+    factorization_shift_multiplier: 2.0
+    scans: 1
+    finetune_steps: 5
+
+markov_chain:
+    enabled: false
+    weight: 1.0
+    alpha: 1.0
+    max_time_gap: 1800  # seconds
+
 # === DECAY POPULARITY PRIOR ===
 # logits += weight * log(decay_pop[day of target, item] + eps) in train / val / predict
 decay_pop:
