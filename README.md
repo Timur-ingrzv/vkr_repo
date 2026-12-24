@@ -17,10 +17,7 @@ cp .env.example .env
 | Variable | Description |
 |---|---|
 | `DATA_DIR` | Path to the data directory. Must contain subfolders, each representing a separate dataset (e.g. `zvuk-large/`, produced by `notebooks/process_zvuk.ipynb`). |
-| `CHECKPOINT_DIR` | Path where model checkpoints are saved. |
-| `COMET_API_KEY` | Comet ML API key (required only when Comet logging is enabled). |
-| `COMET_WORKSPACE` | Comet ML workspace. |
-| `COMET_PROJECT_NAME` | Fallback project name if `project_name` in the config is empty. |
+| `CHECKPOINT_DIR` | Root for local runs, TensorBoard archives and checkpoints. Defaults to `./checkpoints`. |
 
 `.env` is loaded automatically by the training script. Alternatively, export the variables in your shell.
 
@@ -42,15 +39,35 @@ Experiments are configured via [Hydra](https://hydra.cc/). The main configuratio
 python -m scripts.train_recommender -m seed=42,451,1985 model=BERT4Rec sampling_num_negatives=100
 ```
 
-### Logging
+### TensorBoard and Kaggle downloads
 
-Experiments are tracked with [Comet ML](https://www.comet.com/). Enable logging with:
+Lightning logs locally on every run. Example from the repository root in Kaggle:
 
-```bash
-python -m scripts.train_recommender enable_comet_logging=true experiment_name=sasrec-baseline
+```python
+!{PYTHON} -m scripts.train_recommender experiment_name=sasrec-sansa data_dir=data_yambda checkpoint_dir=/kaggle/working/runs sansa.enabled=true datamodule.batch_size=64 trainer.devices=[0,1]
 ```
 
-Training/validation metrics, the config (as parameters and as `config.yaml` asset) and final test metrics (`test_*`) are logged. Checkpoints are saved to `$CHECKPOINT_DIR/<experiment_key>/`. A trained run can be restored with `source.comet_logging.restore_experiment(experiment_key)`.
+Each run has a unique directory under `/kaggle/working/runs/vkr-project/`.
+After test evaluation, download the adjacent ZIP from Kaggle Output. It contains
+TensorBoard events, the resolved `config.yaml`, `hparams.yaml` and `test_metrics.json`.
+The best checkpoint stays in the run's `checkpoints/` directory and can be downloaded
+separately. If a job stops early, the event files already written can still be opened.
+
+Extract one or more run archives into the same local directory and start TensorBoard.
+
+```bash
+python -m pip install tensorboard==2.20.0
+unzip 'sasrec-sansa-*.zip' -d runs
+tensorboard --logdir runs
+```
+
+Open [localhost:6006](http://localhost:6006) to compare training loss, learning rate,
+validation metrics and final `test/` scores. For short runs use `trainer.log_every_n_steps=1`.
+
+To restore a trusted local model, place its best checkpoint under
+`<run_dir>/checkpoints/` and call
+`source.tensorboard_logging.restore_experiment(run_dir, data_dir=dataset_path)`.
+The original dataset is required to rebuild helper weights.
 
 ### Markov transitions
 

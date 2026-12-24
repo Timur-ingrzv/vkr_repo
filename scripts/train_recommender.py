@@ -1,25 +1,21 @@
-import comet_ml  # noqa: F401  # must be imported before torch
-
 import logging
 import os
-from uuid import uuid4
 
 import hydra
 import polars as pl
 from dotenv import load_dotenv
 from lightning import Trainer, seed_everything
+from lightning.pytorch.callbacks import BasePredictionWriter
 from omegaconf import DictConfig
 from replay.metrics import MRR, NDCG, Coverage, HitRate, OfflineMetrics, Surprisal
 
-from source.comet_logging import CometExperimentLogger, init_experiment, log_config
+from source.tensorboard_logging import configure_run, export_run
 from source.data.lightning import SequentialDataModule
 from source.helpers.build import build_helpers
 from source.recommender.lightning import SequentialRecommender
-from lightning.pytorch.callbacks import BasePredictionWriter
-from lightning.pytorch.loggers.logger import DummyLogger
 
-# load environment variables (DATA_DIR, CHECKPOINT_DIR, COMET_*) from `.env` in repo root
 load_dotenv()
+
 
 class DistributedPredictionWriter(BasePredictionWriter):
     def __init__(self) -> None:
@@ -74,8 +70,6 @@ class DistributedPredictionWriter(BasePredictionWriter):
     version_base=None,
 )
 def main(config: DictConfig) -> None:
-    experiment = init_experiment(config)
-
     seed_everything(config.seed)
 
     # === CREATE DATA MODULE ===
@@ -101,32 +95,11 @@ def main(config: DictConfig) -> None:
         f"Initialized {recommender.__class__.__name__!r}."
     )
 
-    # === CONFIGURE CHECKPOINTS ===
-    run_id = (
-        experiment.get_key()
-        if experiment is not None
-        else uuid4().hex
-    )
-
-    config.model_checkpoint.dirpath = os.path.join(
-        config.checkpoint_dir,
-        run_id,
-    )
-
-    # === CONFIGURE LOGGER ===
-    logger = (
-        CometExperimentLogger(experiment)
-        if experiment is not None
-        else DummyLogger()
-    )
-
+    logger = configure_run(config)
     trainer_factory = hydra.utils.instantiate(
         config.trainer,
         _partial_=True,
     )
-
-    if experiment is not None:
-        log_config(experiment, config)
 
     # === CREATE TRAINER ===
     trainer: Trainer = trainer_factory(logger=logger)
@@ -140,6 +113,8 @@ def main(config: DictConfig) -> None:
         recommender,
         datamodule=datamodule,
     )
+
+    final_step = trainer.global_step
 
     # === MAKE DISTRIBUTED RECOMMENDATIONS ===
     trainer.predict(
@@ -197,15 +172,9 @@ def main(config: DictConfig) -> None:
     for name, value in metrics.items():
         print(f"{name.ljust(20)}\t{value:.3f}")
 
-    # === LOG TEST METRICS ===
-    if experiment is not None:
-        experiment.log_metrics(
-            metrics,
-            prefix="test",
-            step=trainer.global_step,
-        )
-
-        experiment.end()
+    archive = export_run(logger, metrics, final_step)
+    logging.info("TensorBoard archive: %s", archive)
+    logging.info("Best checkpoint: %s", trainer.checkpoint_callback.best_model_path)
 
 
 if __name__ == "__main__":
