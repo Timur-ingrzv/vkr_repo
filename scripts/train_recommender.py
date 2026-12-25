@@ -8,7 +8,7 @@ from lightning import Trainer, seed_everything
 from lightning.pytorch.callbacks import BasePredictionWriter
 from omegaconf import DictConfig
 from replay.metrics import MRR, NDCG, Coverage, HitRate, OfflineMetrics, Surprisal
-
+from IPython.display import clear_output
 from source.tensorboard_logging import configure_run, export_run, process_rank
 from source.data.lightning import SequentialDataModule
 from source.helpers.build import build_helpers
@@ -168,10 +168,13 @@ def main(config: DictConfig) -> None:
         ground_truth,
         datamodule.train_interactions,
     )
-
+    clear_output(wait=True)
+    print(f"Evaluation metrics for {config.experiment_name}:")
     for name, value in metrics.items():
         print(f"{name.ljust(20)}\t{value:.3f}")
-
+    with open(f'metrics/test_metrics_{config.experiment_name}.json', 'w') as f:
+        import json
+        json.dump(metrics, f, indent=2)
     archive = export_run(logger, metrics, final_step)
     logging.info("TensorBoard archive: %s", archive)
     logging.info("Best checkpoint: %s", trainer.checkpoint_callback.best_model_path)
